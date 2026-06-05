@@ -1,0 +1,6 @@
+node_modules/
+dist/
+*.sarif
+stripe-auditor.json
+*.log
+.DS_Store

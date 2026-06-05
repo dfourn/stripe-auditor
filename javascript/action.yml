@@ -1,0 +1,79 @@
+name: "Stripe Integration Auditor"
+description: "Statically scan a codebase for common Stripe-integration footguns and fail the build on findings at or above a severity threshold."
+author: "dfourn"
+branding:
+  icon: "shield"
+  color: "purple"
+
+inputs:
+  path:
+    description: "Path to scan."
+    required: false
+    default: "."
+  threshold:
+    description: "Minimum severity that fails the job: critical | high | medium | low | info | none."
+    required: false
+    default: "high"
+  format:
+    description: "Output format: terminal | json | sarif."
+    required: false
+    default: "sarif"
+  output:
+    description: "File to write the report to (for SARIF upload)."
+    required: false
+    default: "stripe-auditor.sarif"
+  config:
+    description: "Optional JSON config file."
+    required: false
+    default: ""
+
+outputs:
+  findings-count:
+    description: "Total number of findings."
+    value: ${{ steps.audit.outputs.findings-count }}
+  passed:
+    description: "true if no findings reached the threshold."
+    value: ${{ steps.audit.outputs.passed }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Node
+      uses: actions/setup-node@v4
+      with:
+        node-version: "20"
+
+    - name: Install and build stripe-auditor
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: |
+        npm ci --omit=dev || npm install --omit=dev
+        npm install --no-save typescript @types/node
+        npx tsc -p tsconfig.json
+
+    - name: Run audit
+      id: audit
+      shell: bash
+      run: |
+        set +e
+        ARGS=( "${{ inputs.path }}" --format "${{ inputs.format }}" --threshold "${{ inputs.threshold }}" --output "${{ inputs.output }}" --no-color )
+        if [ -n "${{ inputs.config }}" ]; then
+          ARGS+=( --config "${{ inputs.config }}" )
+        fi
+        node "${{ github.action_path }}/dist/cli.js" "${ARGS[@]}"
+        CODE=$?
+        set -e
+
+        # Emit a JSON sidecar to extract machine-readable outputs.
+        node "${{ github.action_path }}/dist/cli.js" "${{ inputs.path }}" --format json --threshold "${{ inputs.threshold }}" --output stripe-auditor.json --no-color >/dev/null 2>&1 || true
+        if [ -f stripe-auditor.json ]; then
+          COUNT=$(node -e "process.stdout.write(String(require('./stripe-auditor.json').summary.total))")
+          PASSED=$(node -e "process.stdout.write(String(require('./stripe-auditor.json').passed))")
+        else
+          COUNT=0
+          PASSED=true
+        fi
+        echo "findings-count=$COUNT" >> "$GITHUB_OUTPUT"
+        echo "passed=$PASSED" >> "$GITHUB_OUTPUT"
+
+        exit $CODE

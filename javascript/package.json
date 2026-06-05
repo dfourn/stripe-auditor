@@ -1,0 +1,52 @@
+{
+  "name": "stripe-auditor",
+  "version": "0.1.0",
+  "description": "Deterministic static analyzer for common Stripe-integration footguns. CLI + GitHub Action.",
+  "type": "module",
+  "bin": {
+    "stripe-auditor": "dist/cli.js"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist",
+    "action.yml",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --import tsx --test test/*.test.ts",
+    "audit": "node --import tsx src/cli.ts",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "stripe",
+    "static-analysis",
+    "linter",
+    "security",
+    "webhooks",
+    "payments",
+    "ci",
+    "sarif"
+  ],
+  "license": "MIT",
+  "author": "Daniel Patyński",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dfourn/stripe-auditor.git"
+  },
+  "homepage": "https://github.com/dfourn/stripe-auditor/tree/master/javascript",
+  "bugs": "https://github.com/dfourn/stripe-auditor/issues",
+  "dependencies": {
+    "@typescript-eslint/typescript-estree": "^7.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "tsx": "^4.16.0",
+    "typescript": "^5.5.0"
+  }
+}

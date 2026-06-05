@@ -1,0 +1,15 @@
+# Node
+node_modules/
+javascript/dist/
+
+# Java / Maven
+target/
+*.class
+
+# Auditor output
+stripe-auditor.sarif
+stripe-auditor.json
+
+# OS / editor
+.DS_Store
+*.log

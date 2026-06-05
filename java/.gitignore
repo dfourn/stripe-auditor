@@ -1,0 +1,4 @@
+target/
+*.class
+stripe-auditor.sarif
+stripe-auditor.json

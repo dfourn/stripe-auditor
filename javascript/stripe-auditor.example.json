@@ -1,0 +1,5 @@
+{
+  "threshold": "high",
+  "disable": [],
+  "ignore": ["**/*.test.ts", "**/*.spec.ts", "**/__mocks__/**"]
+}

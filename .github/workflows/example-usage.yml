@@ -1,0 +1,55 @@
+# Example workflow showing how a consumer repo would use the action.
+# (In this repo it scans the intentionally-bad fixtures with threshold=none so
+# the job does not fail; real consumers omit the threshold to use the default.)
+name: Stripe Audit (example)
+
+on:
+  workflow_dispatch:
+  pull_request:
+
+jobs:
+  stripe-audit-js:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Stripe Integration Auditor (JS/TS)
+        uses: ./javascript
+        with:
+          path: ./javascript/fixtures/bad
+          threshold: none
+          format: sarif
+          output: stripe-auditor.sarif
+
+      - name: Upload SARIF to code scanning
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: stripe-auditor.sarif
+          category: stripe-auditor-js
+
+  stripe-audit-java:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Stripe Integration Auditor (Java)
+        uses: ./java
+        with:
+          path: ./java/src/test/resources/fixtures/bad
+          threshold: none
+          format: sarif
+          output: stripe-auditor.sarif
+
+      - name: Upload SARIF to code scanning
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: stripe-auditor.sarif
+          category: stripe-auditor-java
