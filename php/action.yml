@@ -1,0 +1,78 @@
+name: "Stripe Integration Auditor (PHP)"
+description: "Statically scan a PHP codebase for common Stripe-integration footguns and fail the build on findings at or above a severity threshold."
+author: "dfourn"
+branding:
+  icon: "shield"
+  color: "purple"
+
+inputs:
+  path:
+    description: "Path to scan."
+    required: false
+    default: "."
+  threshold:
+    description: "Minimum severity that fails the job: critical | high | medium | low | info | none."
+    required: false
+    default: "high"
+  format:
+    description: "Output format: terminal | json | sarif."
+    required: false
+    default: "sarif"
+  output:
+    description: "File to write the report to (for SARIF upload)."
+    required: false
+    default: "stripe-auditor.sarif"
+  config:
+    description: "Optional JSON config file."
+    required: false
+    default: ""
+
+outputs:
+  findings-count:
+    description: "Total number of findings."
+    value: ${{ steps.audit.outputs.findings-count }}
+  passed:
+    description: "true if no findings reached the threshold."
+    value: ${{ steps.audit.outputs.passed }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up PHP
+      uses: shivammathur/setup-php@v2
+      with:
+        php-version: "8.2"
+        tools: composer
+
+    - name: Install stripe-auditor (PHP)
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: composer install --no-dev --no-interaction --no-progress --prefer-dist
+
+    - name: Run audit
+      id: audit
+      shell: bash
+      run: |
+        set +e
+        BIN="${{ github.action_path }}/bin/stripe-auditor"
+        ARGS=( "${{ inputs.path }}" --format "${{ inputs.format }}" --threshold "${{ inputs.threshold }}" --output "${{ inputs.output }}" --no-color )
+        if [ -n "${{ inputs.config }}" ]; then
+          ARGS+=( --config "${{ inputs.config }}" )
+        fi
+        php "$BIN" "${ARGS[@]}"
+        CODE=$?
+        set -e
+
+        # JSON sidecar for machine-readable outputs.
+        php "$BIN" "${{ inputs.path }}" --format json --threshold "${{ inputs.threshold }}" --output stripe-auditor.json --no-color >/dev/null 2>&1 || true
+        if [ -f stripe-auditor.json ]; then
+          COUNT=$(jq -r '.summary.total' stripe-auditor.json)
+          PASSED=$(jq -r '.passed' stripe-auditor.json)
+        else
+          COUNT=0
+          PASSED=true
+        fi
+        echo "findings-count=$COUNT" >> "$GITHUB_OUTPUT"
+        echo "passed=$PASSED" >> "$GITHUB_OUTPUT"
+
+        exit $CODE

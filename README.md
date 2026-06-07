@@ -10,51 +10,53 @@ These are *known* mistakes. They're in the docs. And they still ship, because no
 fails the build when they do. This project fixes that: a small, deterministic auditor that
 encodes those footguns as rules and catches them on every PR, before they reach production.
 
-There are two of them, because real teams don't all live in one language:
+There are three of them, because real teams don't all live in one language:
 
 - **[`javascript/`](./javascript)**: audits JavaScript / TypeScript (Node SDK, Stripe.js,
   Express). Distributed via npm and a GitHub Action.
 - **[`java/`](./java)**: audits Java (the Stripe Java SDK, Spring webhooks). Distributed as
   a runnable jar and a GitHub Action.
+- **[`php/`](./php)**: audits PHP (the `stripe/stripe-php` SDK, Laravel/Symfony webhooks).
+  Distributed as a single-file PHAR and a GitHub Action.
 
-Same idea, same severities and exit codes, and nearly the same catalog. Two rules differ by
-language (see the table below). You install only the one for your stack; they're independent
-tools that happen to share a brain.
+Same idea, same severities and exit codes, and nearly the same catalog. A couple of rules
+differ by language (see the table below). You install only the one for your stack; they're
+independent tools that happen to share a brain.
 
-> **Why two languages?** Because that's where Stripe customers actually are. The integration
-> surface is overwhelmingly TypeScript on the front end and Node/Java/Ruby/Python on the
-> back. A tool that only knows one of them only catches half the problem.
+> **Why three languages?** Because that's where Stripe customers actually are. The integration
+> surface is overwhelmingly TypeScript on the front end and Node/Java/PHP/Ruby/Python on the
+> back. A tool that only knows one of them only catches a fraction of the problem.
 
-## One catalog, two languages
+## One catalog, three languages
 
-Every rule maps to a real, documented Stripe footgun. Some apply identically in both
-languages; a few genuinely differ, and *understanding why they differ* is the interesting
-part.
+Every rule maps to a real, documented Stripe footgun. Most apply identically across all
+three languages; a few genuinely differ, and *understanding why they differ* is the
+interesting part.
 
-| ID | Footgun | JS / TS | Java | Notes |
-|---|---|:---:|:---:|---|
-| STRIPE001 | Webhook signature not verified | ✅ | ✅ | |
-| STRIPE002 | Secret API key exposed | ✅ | ✅ | |
-| STRIPE003 | Signature verified against parsed (not raw) body | ✅ | ✅ | JS: `express.json()` ate the raw body. Java: `@RequestBody Event` instead of raw `String`. |
-| STRIPE004 | Missing idempotency key on create | ✅ | ✅ | |
-| STRIPE005 | Legacy Charges API for a new payment | ✅ | ✅ | |
-| STRIPE006 | API version not pinned | ✅ | n/a | **N/A in Java**: the Stripe Java SDK pins the API version per release, so there's no per-call version to forget. |
-| STRIPE007 | Unhandled SCA / PaymentIntent status | ✅ | ✅ | |
-| STRIPE008 | Money handled as a float | ✅ | ✅ | |
-| STRIPE009 | Webhook handler not idempotent | ✅ | roadmap | |
-| STRIPE010 | Stripe call error not handled | ✅ | ✅ | Reframed in Java: the compiler already forces you to handle checked `StripeException`, so the real bug is **swallowing** it (empty catch / log-and-continue). |
-| STRIPE011 | Possible raw card data (PCI) | ✅ | ✅ | |
+| ID | Footgun | JS / TS | Java | PHP | Notes |
+|---|---|:---:|:---:|:---:|---|
+| STRIPE001 | Webhook signature not verified | ✅ | ✅ | ✅ | |
+| STRIPE002 | Secret API key exposed | ✅ | ✅ | ✅ | |
+| STRIPE003 | Signature verified against parsed (not raw) body | ✅ | ✅ | ✅ | JS: `express.json()` ate the raw body. Java: `@RequestBody Event` instead of raw `String`. PHP: `json_encode($request->all())` instead of `php://input`. |
+| STRIPE004 | Missing idempotency key on create | ✅ | ✅ | ✅ | |
+| STRIPE005 | Legacy Charges API for a new payment | ✅ | ✅ | ✅ | |
+| STRIPE006 | API version not pinned | ✅ | n/a | ✅ | **N/A in Java**: the Stripe Java SDK pins the API version per release. In Node and PHP it's a live per-client concern (`apiVersion` / `stripe_version`). |
+| STRIPE007 | Unhandled SCA / PaymentIntent status | ✅ | ✅ | ✅ | |
+| STRIPE008 | Money handled as a float | ✅ | ✅ | ✅ | |
+| STRIPE009 | Webhook handler not idempotent | ✅ | roadmap | ✅ | |
+| STRIPE010 | Stripe call error not handled | ✅ | ✅ | ✅ | Reframed in Java: the compiler forces you to handle checked `StripeException`, so the real bug is **swallowing** it. JS and PHP use unchecked exceptions, so there the footgun is the missing `try/catch`. |
+| STRIPE011 | Possible raw card data (PCI) | ✅ | ✅ | ✅ | |
 
 The differences aren't gaps. They're the rules being honest about each ecosystem. Pinning
-the API version is a live concern in Node and a non-issue in Java. "Did you handle the
-error?" is a real question in TypeScript and a *compiler-enforced* one in Java, which moves
-the footgun from "forgot to try/catch" to "caught it and did nothing." Encoding that
-faithfully is the whole point.
+the API version is a live concern in Node and PHP and a non-issue in Java. "Did you handle
+the error?" is a real question in TypeScript and PHP and a *compiler-enforced* one in Java,
+which moves the footgun from "forgot to try/catch" to "caught it and did nothing." Encoding
+that faithfully is the whole point.
 
 ## What it is NOT
 
-- **Not a general-purpose linter.** It only knows Stripe. Keep using ESLint / Checkstyle for
-  everything else.
+- **Not a general-purpose linter.** It only knows Stripe. Keep using ESLint / Checkstyle /
+  PHPStan for everything else.
 - **Not an LLM tool.** Zero API keys, zero network during a scan. Same code in, same findings
   out, so it is safe to gate a build on.
 - **Not a correctness guarantee.** A clean run means "none of the known footguns matched,"
@@ -66,7 +68,9 @@ faithfully is the whole point.
 stripe-auditor/
   javascript/   # TypeScript auditor (see javascript/README.md)
   java/         # Java auditor (see java/README.md)
-  .github/      # CI for both, plus the example workflow
+  php/          # PHP auditor (see php/README.md)
+  examples/     # config, CI, and before/after usage examples
+  .github/      # CI for all three, plus the example workflow
 ```
 
 Each subproject has its own README with install, usage, the full rule catalog, and the

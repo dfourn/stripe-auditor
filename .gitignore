@@ -6,6 +6,13 @@ javascript/dist/
 target/
 *.class
 
+# PHP / Composer (composer.lock is committed for reproducible builds)
+php/vendor/
+php/dist/
+*.phar
+composer-setup.php
+.phpunit.result.cache
+
 # Auditor output
 stripe-auditor.sarif
 stripe-auditor.json
@@ -13,3 +20,6 @@ stripe-auditor.json
 # OS / editor
 .DS_Store
 *.log
+
+# Local notes
+notes/

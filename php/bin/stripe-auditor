@@ -1,0 +1,233 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+/**
+ * stripe-auditor CLI entrypoint.
+ *
+ * Mirrors the flags, exit codes, and output of the TypeScript / Java auditors:
+ *   0  no findings at/above threshold
+ *   1  findings at/above threshold
+ *   2  usage error
+ */
+
+use Dfourn\StripeAuditor\AuditOptions;
+use Dfourn\StripeAuditor\Engine;
+use Dfourn\StripeAuditor\Reporters\JsonReporter;
+use Dfourn\StripeAuditor\Reporters\Reporter;
+use Dfourn\StripeAuditor\Reporters\SarifReporter;
+use Dfourn\StripeAuditor\Reporters\TerminalReporter;
+use Dfourn\StripeAuditor\Rules\Rules;
+use Dfourn\StripeAuditor\Severity;
+use Dfourn\StripeAuditor\Version;
+
+// Resolve the autoloader whether installed as a dependency or run from a checkout.
+(static function (): void {
+    $candidates = [
+        __DIR__ . '/../vendor/autoload.php',       // running from the php/ checkout
+        __DIR__ . '/../../../autoload.php',         // installed into a consumer's vendor/
+    ];
+    foreach ($candidates as $autoload) {
+        if (is_file($autoload)) {
+            require $autoload;
+            return;
+        }
+    }
+    fwrite(STDERR, "stripe-auditor: could not locate the Composer autoloader. Run `composer install`.\n");
+    exit(2);
+})();
+
+const VALID_SEVERITIES = ['critical', 'high', 'medium', 'low', 'info', 'none'];
+
+$version = Version::VERSION;
+$USAGE = <<<TXT
+stripe-auditor v{$version}
+Deterministic static analysis for common Stripe-integration footguns (PHP).
+
+Usage:
+  stripe-auditor <path...> [options]
+
+Arguments:
+  <path...>            Files or directories to scan (default: ".")
+
+Options:
+  --format <fmt>       terminal | json | sarif        (default: terminal)
+  --threshold <sev>    min severity that fails CI:
+                       critical | high | medium | low | info | none
+                                                        (default: high)
+  --config <file>      JSON config file
+  --ignore <glob>      Glob to ignore (repeatable)
+  --disable <id>       Rule id to disable, e.g. STRIPE004 (repeatable)
+  --output <file>      Write report to a file instead of stdout
+  --no-color           Disable ANSI colors
+  --version            Print version
+  --help               Print this help
+
+Exit codes:
+  0  no findings at/above threshold   1  findings at/above threshold   2  usage error
+
+TXT;
+
+/** @return never */
+function fail(string $message): void
+{
+    fwrite(STDERR, "stripe-auditor: {$message}\n");
+    exit(2);
+}
+
+/**
+ * @param list<string> $argv
+ * @return array{paths:list<string>,format:string,threshold:string,thresholdSet:bool,config:?string,ignore:list<string>,disable:list<string>,output:?string,color:bool,help:bool,version:bool}
+ */
+function parseArgs(array $argv): array
+{
+    $args = [
+        'paths' => [],
+        'format' => 'terminal',
+        'threshold' => 'high',
+        'thresholdSet' => false,
+        'config' => null,
+        'ignore' => [],
+        'disable' => [],
+        'output' => null,
+        'color' => (function_exists('stream_isatty') && @stream_isatty(STDOUT)) && getenv('NO_COLOR') === false,
+        'help' => false,
+        'version' => false,
+    ];
+
+    for ($i = 0, $n = count($argv); $i < $n; $i++) {
+        $a = $argv[$i];
+        switch ($a) {
+            case '--help':
+            case '-h':
+                $args['help'] = true;
+                break;
+            case '--version':
+            case '-v':
+                $args['version'] = true;
+                break;
+            case '--no-color':
+                $args['color'] = false;
+                break;
+            case '--format':
+                $v = $argv[++$i] ?? null;
+                if ($v !== 'terminal' && $v !== 'json' && $v !== 'sarif') {
+                    fail("Invalid --format '" . ($v ?? '') . "'. Use terminal | json | sarif.");
+                }
+                $args['format'] = $v;
+                break;
+            case '--threshold':
+                $v = $argv[++$i] ?? null;
+                if ($v === null || !in_array($v, VALID_SEVERITIES, true)) {
+                    fail("Invalid --threshold '" . ($v ?? '') . "'.");
+                }
+                $args['threshold'] = $v;
+                $args['thresholdSet'] = true;
+                break;
+            case '--config':
+                $args['config'] = $argv[++$i] ?? null;
+                break;
+            case '--ignore':
+                $v = $argv[++$i] ?? null;
+                if ($v !== null && $v !== '') {
+                    $args['ignore'][] = $v;
+                }
+                break;
+            case '--disable':
+                $v = $argv[++$i] ?? null;
+                if ($v !== null && $v !== '') {
+                    $args['disable'][] = strtoupper($v);
+                }
+                break;
+            case '--output':
+                $args['output'] = $argv[++$i] ?? null;
+                break;
+            default:
+                if (str_starts_with($a, '--')) {
+                    fail("Unknown option '{$a}'.");
+                }
+                $args['paths'][] = $a;
+        }
+    }
+
+    if ($args['paths'] === []) {
+        $args['paths'][] = '.';
+    }
+    return $args;
+}
+
+/** @return array{disable?:list<string>,threshold?:string,ignore?:list<string>} */
+function loadConfig(string $path): array
+{
+    $raw = @file_get_contents($path);
+    if ($raw === false) {
+        fail("Could not read config '{$path}'.");
+    }
+    try {
+        $cfg = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+    } catch (\JsonException $e) {
+        fail("Could not parse config '{$path}': {$e->getMessage()}");
+    }
+    return is_array($cfg) ? $cfg : [];
+}
+
+/** Map a threshold wire form to a Severity, or null for "none". */
+function thresholdSeverity(string $wire): ?Severity
+{
+    return $wire === 'none' ? null : Severity::fromWire($wire);
+}
+
+$args = parseArgs(array_slice($argv, 1));
+
+if ($args['help']) {
+    fwrite(STDOUT, $USAGE);
+    exit(0);
+}
+if ($args['version']) {
+    fwrite(STDOUT, Version::VERSION . "\n");
+    exit(0);
+}
+
+$config = $args['config'] !== null ? loadConfig($args['config']) : [];
+
+// CLI flags override config-file values.
+$thresholdWire = $args['thresholdSet'] ? $args['threshold'] : ($config['threshold'] ?? 'high');
+$ignore = array_values(array_merge($config['ignore'] ?? [], $args['ignore']));
+$disable = array_values(array_merge(
+    array_map('strtoupper', $config['disable'] ?? []),
+    $args['disable'],
+));
+
+$options = new AuditOptions(
+    threshold: thresholdSeverity((string) $thresholdWire),
+    ignore: $ignore,
+    disable: $disable,
+);
+
+try {
+    $result = (new Engine(Rules::all()))->audit($args['paths'], $options);
+} catch (\Throwable $e) {
+    fail("Scan failed: {$e->getMessage()}");
+}
+
+/** @var Reporter $reporter */
+$reporter = match ($args['format']) {
+    'json' => new JsonReporter(),
+    'sarif' => new SarifReporter(),
+    default => new TerminalReporter(),
+};
+
+$output = $reporter->render($result, $args['format'] === 'terminal' && $args['color']);
+
+if ($args['output'] !== null) {
+    file_put_contents($args['output'], $output . "\n");
+    // Always print a short terminal summary to stdout when writing to a file.
+    if ($args['format'] !== 'terminal') {
+        fwrite(STDOUT, (new TerminalReporter())->render($result, $args['color']) . "\n");
+    }
+} else {
+    fwrite(STDOUT, $output . "\n");
+}
+
+exit($result->passed ? 0 : 1);

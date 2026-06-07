@@ -1,0 +1,142 @@
+name: Release
+
+# Builds the JavaScript/TypeScript and Java analyzers and publishes their build
+# artifacts as separate assets on the GitHub release. Without this, a release
+# only carries the auto-generated source zip/tarball and no usable build output.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)build and attach artifacts to"
+        required: true
+
+env:
+  TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+jobs:
+  javascript:
+    name: Build JS/TS artifact
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: javascript
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: javascript/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      # npm pack emits the publishable tarball (the `files` allowlist in
+      # package.json: dist/, action.yml, README.md).
+      - name: Pack tarball
+        run: npm pack --pack-destination "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: javascript-artifact
+          path: ${{ runner.temp }}/*.tgz
+          if-no-files-found: error
+
+  java:
+    name: Build Java artifact
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: java
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+          cache: "maven"
+      - run: mvn -B verify
+      # The shade plugin produces the runnable fat JAR; name it with the tag so
+      # the release asset is unambiguous.
+      - name: Stage JAR
+        run: |
+          mkdir -p "$RUNNER_TEMP/java-artifact"
+          cp target/stripe-auditor-java.jar \
+             "$RUNNER_TEMP/java-artifact/stripe-auditor-java-${TAG}.jar"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: java-artifact
+          path: ${{ runner.temp }}/java-artifact/*.jar
+          if-no-files-found: error
+
+  php:
+    name: Build PHP artifact
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: php
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.2"
+          tools: composer
+          coverage: none
+          # phar writing must be enabled to build the distributable.
+          ini-values: phar.readonly=0
+      # Run the test suite (with dev deps) before producing the artifact.
+      - run: composer install --no-interaction --no-progress
+      - run: vendor/bin/phpunit
+      # Re-install production-only deps so the phar stays lean, then build it.
+      - run: composer install --no-dev --no-interaction --no-progress --optimize-autoloader
+      - name: Build PHAR
+        run: php -d phar.readonly=0 build/build-phar.php
+      - name: Stage PHAR
+        run: |
+          mkdir -p "$RUNNER_TEMP/php-artifact"
+          cp dist/stripe-auditor.phar \
+             "$RUNNER_TEMP/php-artifact/stripe-auditor-php-${TAG}.phar"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: php-artifact
+          path: ${{ runner.temp }}/php-artifact/*.phar
+          if-no-files-found: error
+
+  publish:
+    name: Publish release assets
+    needs: [javascript, java, php]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/artifacts
+          merge-multiple: true
+      - name: Attach artifacts to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/artifacts/*)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No artifacts were downloaded; nothing to publish." >&2
+            exit 1
+          fi
+          echo "Publishing ${#files[@]} artifact(s) to release $TAG:"
+          printf '  %s\n' "${files[@]}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+          else
+            gh release create "$TAG" "${files[@]}" \
+              --title "$TAG" --generate-notes --verify-tag
+          fi

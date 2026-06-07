@@ -1,0 +1,33 @@
+# Copy this into .github/workflows/ in your own repository.
+# Audits a JavaScript / TypeScript codebase on every pull request and uploads
+# findings to GitHub code scanning (the Security tab + inline on the PR diff).
+name: Stripe Audit
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  stripe-audit:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write   # required to upload SARIF
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Stripe Integration Auditor (JS/TS)
+        uses: dfourn/stripe-auditor/javascript@v0
+        with:
+          path: .
+          threshold: high
+          format: sarif
+          output: stripe-auditor.sarif
+          # config: stripe-auditor.json   # optional: project-wide config
+
+      - name: Upload SARIF to code scanning
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()              # upload even when the audit step fails
+        with:
+          sarif_file: stripe-auditor.sarif
+          category: stripe-auditor-js
